@@ -5,16 +5,17 @@ set -euo pipefail
 IFS=$'\n\t'
 
 readonly GETBIBLESWORD_VERSION='0.4.0'
-readonly GETBIBLESWORD_TAG="v${GETBIBLESWORD_VERSION}"
 readonly GETBIBLESWORD_COMMIT='f5115c5a3a3162471af3f7341b0a4265bdfecae0'
+# SHA-256 of the uncompressed git archive of this commit.
+readonly GETBIBLESWORD_TAR_SHA256='730f31511c46b28bd464b1b87652e8457419d1179dfeb791269b0d20a3fc7651'
 readonly SWORD_VERSION='1.9.0'
 readonly SWORD_SHA256='42409cf3de2faf1108523e2c5ac0745d21f9ed2a5c78ed878ee9dcc303426b8a'
+readonly package_url="https://get.vastdevelopmentmethod.com/api/packages/getBible/generic/getbiblesword/${GETBIBLESWORD_VERSION}"
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repository_root
 readonly vendor_root="$repository_root/vendor"
 readonly getbiblesword_target="$vendor_root/getbiblesword"
 readonly sword_target="$vendor_root/sword-${SWORD_VERSION}.tar.gz"
-readonly sword_url="https://github.com/getbible/getbiblesword/releases/download/${GETBIBLESWORD_TAG}/sword-${SWORD_VERSION}.tar.gz"
 temporary_root="$(mktemp -d)"
 readonly temporary_root
 
@@ -22,6 +23,11 @@ cleanup() {
     rm -rf -- "$temporary_root"
 }
 trap cleanup EXIT INT TERM
+
+download_source() {
+    curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 \
+        --show-error --silent --tlsv1.2 --output "$2" "$package_url/$1"
+}
 
 mkdir -p -- "$vendor_root"
 
@@ -32,26 +38,18 @@ if [[ -d "$getbiblesword_target" ]]; then
         exit 1
     fi
 else
-    git clone \
-        --branch "$GETBIBLESWORD_TAG" \
-        --depth 1 \
-        --no-tags \
-        https://github.com/getbible/getbiblesword.git \
-        "$temporary_root/getbiblesword"
-
-    resolved_commit="$(
-        git -C "$temporary_root/getbiblesword" rev-parse 'HEAD^{commit}'
-    )"
-    readonly resolved_commit
-    if [[ "$resolved_commit" != "$GETBIBLESWORD_COMMIT" ]]; then
-        printf 'getBibleSword %s resolved to %s, expected %s.\n' \
-            "$GETBIBLESWORD_TAG" \
-            "$resolved_commit" \
-            "$GETBIBLESWORD_COMMIT" >&2
+    readonly source_archive="$temporary_root/getbiblesword.tar.gz"
+    download_source "getbiblesword-${GETBIBLESWORD_VERSION}-source.tar.gz" "$source_archive"
+    # Verify the complete tagged tree before extracting any path. Hashing the
+    # tar stream keeps the source pin independent of gzip implementation details.
+    source_digest="$(gzip -dc -- "$source_archive" | sha256sum)"
+    if [[ "${source_digest%% *}" != "$GETBIBLESWORD_TAR_SHA256" ]]; then
+        echo "getBibleSword source archive does not match the pinned commit $GETBIBLESWORD_COMMIT." >&2
         exit 1
     fi
-
-    rm -rf -- "$temporary_root/getbiblesword/.git"
+    mkdir -- "$temporary_root/getbiblesword"
+    tar --extract --gzip --file="$source_archive" --directory="$temporary_root/getbiblesword" \
+        --strip-components=1 --no-same-owner
     mkdir -p -- "$temporary_root/getbiblesword/generated/getbiblesword"
     printf '%s\n' \
         '// SPDX-License-Identifier: GPL-2.0-only' \
@@ -91,16 +89,7 @@ if [[ -f "$sword_target" ]]; then
         | sha256sum --check --strict
 else
     readonly temporary_sword="$temporary_root/sword-${SWORD_VERSION}.tar.gz"
-    curl \
-        --fail \
-        --location \
-        --proto '=https' \
-        --retry 3 \
-        --show-error \
-        --silent \
-        --tlsv1.2 \
-        --output "$temporary_sword" \
-        "$sword_url"
+    download_source "sword-${SWORD_VERSION}.tar.gz" "$temporary_sword"
     printf '%s  %s\n' "$SWORD_SHA256" "$temporary_sword" \
         | sha256sum --check --strict
     mv -- "$temporary_sword" "$sword_target"
